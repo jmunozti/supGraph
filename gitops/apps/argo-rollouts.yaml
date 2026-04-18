@@ -1,0 +1,32 @@
+# Install Argo Rollouts controller — enables blue/green + canary strategies
+# without replacing native Deployments throughout the cluster.
+# SOC2 CC8.1: change management + controlled rollout.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-rollouts
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://argoproj.github.io/argo-helm
+    chart: argo-rollouts
+    targetRevision: "2.37.7"
+    helm:
+      values: |
+        controller:
+          replicas: 2           # HA control plane
+          metrics:
+            enabled: true
+        dashboard:
+          enabled: true         # Web UI for watching rollouts
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo-rollouts
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

@@ -1,0 +1,23 @@
+# Copy to terraform.tfvars and edit for your deployment.
+# terraform.tfvars itself must be in .gitignore.
+
+name        = "neo4j-migrator"
+environment = "dev"
+region      = "us-east-1"
+
+vpc_cidr                = "10.42.0.0/16"
+availability_zone_count = 2
+
+eks_version         = "1.30"
+node_instance_types = ["t3.medium"]
+node_group_sizes = {
+  min     = 1
+  max     = 3
+  desired = 2
+}
+
+single_nat_gateway = true  # cost vs. availability trade-off
+
+additional_tags = {
+  Owner = "platform"
+}

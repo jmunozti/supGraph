@@ -1,0 +1,83 @@
+image:
+  repository: ghcr.io/jmunozti/supgraph
+  tag: "0.1.0"
+  # Pin by digest in prod overrides for SOC2 supply-chain assurance:
+  # digest: "sha256:abc..."
+  pullPolicy: IfNotPresent
+
+# Neo4j connection — match your Neo4j Helm release
+neo4j:
+  uri: "bolt+s://neo4j:7687"   # TLS by default (SOC2 CC6.7)
+  database: "neo4j"
+  # Credentials are pulled from an existing Secret with keys NEO4J_USER / NEO4J_PASSWORD
+  existingSecret: "neo4j-auth"
+  userKey: "NEO4J_USER"
+  passwordKey: "NEO4J_PASSWORD"
+
+migrations:
+  # Option A: load migrations from a ConfigMap rendered by Helm from files.
+  configMap:
+    create: true
+    name: ""
+    files: {}
+
+  # Option B: an already-existing ConfigMap — set this and `configMap.create: false`.
+  existingConfigMap: ""
+
+  lockTimeoutSeconds: 600
+
+# ArgoCD sync-wave hook — run BEFORE any app Deployment.
+argoSyncWave: "-1"
+
+ttlSecondsAfterFinished: 86400
+backoffLimit: 0
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+serviceAccount:
+  create: true
+  annotations: {}
+  # SOC2 CC6.1: use IRSA to avoid long-lived credentials.
+  # eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/supgraph
+
+# Pod-level security context (SOC2 CC6.1, CC7.1)
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+# Container-level security context
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  runAsUser: 10001
+  capabilities:
+    drop: ["ALL"]
+
+metrics:
+  enabled: false
+  port: 9090
+  service:
+    create: false
+
+# Network isolation (SOC2 CC6.1)
+networkPolicy:
+  enabled: true
+  # Namespace where Prometheus runs (for scraping /metrics).
+  scrapeNamespace: monitoring
+  # Namespace where Neo4j runs (the only allowed egress target besides DNS).
+  neo4jNamespace: neo4j
+
+# Structured logging for audit trails (SOC2 CC7.2)
+logging:
+  format: "json"   # "json" or "text"

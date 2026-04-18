@@ -1,0 +1,25 @@
+# ArgoCD Application that deploys the demo app + its services + analysis template.
+# Depends on argo-rollouts controller (installed via gitops/apps/argo-rollouts.yaml).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: demo-app
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "10"   # after migrator (wave -1) + neo4j (default)
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/jmunozti/supgraph
+    targetRevision: HEAD
+    path: gitops/apps/demo-app
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: demo
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: false       # no auto-fix for prod apps — changes go through the rollout
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

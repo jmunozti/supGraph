@@ -1,0 +1,48 @@
+# AnalysisTemplate — the gate that decides whether to promote.
+#
+# Queries Prometheus for the p99 error rate over the last 5 min.
+# If below 1%, returns "Successful"; otherwise the rollout pauses and
+# alerts oncall via the critical SNS topic (wired from the monitoring
+# stack at terraform/modules/observability).
+#
+# SOC2 CC7.3: evidence-based promotion decisions.
+
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: success-rate-gate
+  namespace: demo
+spec:
+  args:
+    - name: service
+
+  metrics:
+    - name: error-rate
+      interval: 30s
+      count: 10                # run 10 times = 5 min window
+      successCondition: result[0] <= 0.01   # ≤ 1% errors
+      failureLimit: 2           # two consecutive failures → rollout aborts
+      provider:
+        prometheus:
+          address: http://prometheus.monitoring.svc.cluster.local:9090
+          query: |
+            sum(rate(
+              http_requests_total{service="{{args.service}}",status=~"5.."}[1m]
+            )) /
+            sum(rate(
+              http_requests_total{service="{{args.service}}"}[1m]
+            ))
+
+    - name: p99-latency
+      interval: 30s
+      count: 10
+      successCondition: result[0] < 0.250   # p99 < 250ms
+      failureLimit: 2
+      provider:
+        prometheus:
+          address: http://prometheus.monitoring.svc.cluster.local:9090
+          query: |
+            histogram_quantile(0.99,
+              sum(rate(http_request_duration_seconds_bucket{service="{{args.service}}"}[1m]))
+                by (le)
+            )

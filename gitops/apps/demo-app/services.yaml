@@ -1,0 +1,37 @@
+# Two services — active (real traffic) + preview (smoke-testing).
+# Argo Rollouts manipulates their selectors during the cutover.
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-app
+  namespace: demo
+  annotations:
+    # Surface which rollout manages this service — useful for troubleshooting.
+    argo-rollouts.argoproj.io/managed-by-rollouts: demo-app
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/name: demo-app
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo-app-preview
+  namespace: demo
+  annotations:
+    argo-rollouts.argoproj.io/managed-by-rollouts: demo-app
+spec:
+  type: ClusterIP
+  ports:
+    - port: 80
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app.kubernetes.io/name: demo-app

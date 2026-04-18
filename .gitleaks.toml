@@ -1,0 +1,21 @@
+# Custom gitleaks config for this repo.
+# Inherits the default ruleset.
+
+title = "supgraph gitleaks policy"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Global allowlist (test credentials, doc examples)"
+regexes = [
+  # Local dev password used in docs and scripts
+  "testpassword123",
+  # Neo4j default password in docstrings
+  "(?i)neo4j/neo4j",
+]
+paths = [
+  '''uv\.lock''',
+  '''tests/.*''',
+  '''examples/.*''',
+]

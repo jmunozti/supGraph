@@ -1,0 +1,337 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.5.4"
+  PYTHON_VERSION: "3.12"
+
+jobs:
+  # ── Python quality ────────────────────────────────────────
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - run: uv python install ${{ env.PYTHON_VERSION }}
+      - run: uv sync --frozen --extra dev
+      - run: uv run ruff check src tests
+      - run: uv run mypy src
+
+  # Lock drift: pyproject.toml changed without regenerating uv.lock
+  lockfile-up-to-date:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+        with: { version: "${{ env.UV_VERSION }}" }
+      - run: uv lock --check
+
+  # ── Secret scanning (SOC2 CC6.1) ──────────────────────────
+  gitleaks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ── Dependency vulnerabilities (SOC2 CC7.1) ──────────────
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+
+  # ── SonarQube / SonarCloud code quality ──────────────────
+  sonar:
+    runs-on: ubuntu-latest
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: astral-sh/setup-uv@v3
+        with: { version: "${{ env.UV_VERSION }}", enable-cache: true }
+      - run: uv python install ${{ env.PYTHON_VERSION }}
+      - run: uv sync --frozen --extra dev
+      - name: Generate coverage
+        run: uv run pytest --cov=src --cov-report=xml --ignore=tests/test_engine_integration.py
+      - uses: SonarSource/sonarqube-scan-action@v4
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ secrets.SONAR_HOST_URL }}
+
+  # ── Migration tests against real Neo4j ───────────────────
+  test-migrations:
+    runs-on: ubuntu-latest
+    services:
+      neo4j:
+        image: neo4j:5.22-community
+        ports: ["7687:7687", "7474:7474"]
+        env:
+          NEO4J_AUTH: neo4j/test-password-123
+          NEO4J_ACCEPT_LICENSE_AGREEMENT: "yes"
+        options: >-
+          --health-cmd="cypher-shell -u neo4j -p test-password-123 'RETURN 1'"
+          --health-interval=10s
+          --health-timeout=10s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+        with: { version: "${{ env.UV_VERSION }}", enable-cache: true }
+      - run: uv python install ${{ env.PYTHON_VERSION }}
+      - run: uv sync --frozen --extra dev
+      - name: Validate example migrations
+        env:
+          NEO4J_URI: bolt://localhost:7687
+          NEO4J_USER: neo4j
+          NEO4J_PASSWORD: test-password-123
+          NEO4J_MIGRATIONS_DIR: examples/migrations
+        run: |
+          uv run supgraph status
+          uv run supgraph up
+          uv run supgraph validate
+      - name: Unit + integration tests
+        env:
+          NEO4J_URI: bolt://localhost:7687
+          NEO4J_USER: neo4j
+          NEO4J_PASSWORD: test-password-123
+        run: uv run pytest -v
+
+  checksum-drift-check:
+    runs-on: ubuntu-latest
+    services:
+      neo4j:
+        image: neo4j:5.22-community
+        ports: ["7687:7687"]
+        env:
+          NEO4J_AUTH: neo4j/test-password-123
+          NEO4J_ACCEPT_LICENSE_AGREEMENT: "yes"
+        options: >-
+          --health-cmd="cypher-shell -u neo4j -p test-password-123 'RETURN 1'"
+          --health-interval=10s
+          --health-timeout=10s
+          --health-retries=20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v3
+        with: { version: "${{ env.UV_VERSION }}", enable-cache: true }
+      - run: uv python install ${{ env.PYTHON_VERSION }}
+      - run: uv sync --frozen
+      - name: Mutate applied migration → expect validate to fail
+        env:
+          NEO4J_URI: bolt://localhost:7687
+          NEO4J_USER: neo4j
+          NEO4J_PASSWORD: test-password-123
+          NEO4J_MIGRATIONS_DIR: examples/migrations
+        run: |
+          uv run supgraph up
+          echo "// drift $(date +%s)" >> examples/migrations/V0001__init_constraints.cypher
+          if uv run supgraph validate; then
+            echo "::error::validate should have detected drift"; exit 1
+          fi
+
+  # ── Helm lint + policy guardrails ─────────────────────────
+  helm-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - run: helm lint charts/supgraph
+      - run: helm template charts/supgraph > /tmp/rendered.yaml
+      - run: test -s /tmp/rendered.yaml
+
+  # OPA/conftest guardrails — reject K8s manifests that violate policy.
+  k8s-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/setup-helm@v4
+      - name: Render chart
+        run: helm template charts/supgraph > /tmp/manifests.yaml
+      - uses: instrumenta/conftest-action@master
+        with:
+          files: /tmp/manifests.yaml
+          policy: policies/kubernetes
+
+  # ── Docker image: build + scan + SBOM + sign ──────────────
+  docker:
+    needs: [lint, test-migrations]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write  # required for cosign keyless signing
+    env:
+      IMAGE: ghcr.io/${{ github.repository_owner }}/supgraph
+      TAG: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          tags: ${{ env.IMAGE }}:${{ env.TAG }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          load: ${{ github.event_name == 'pull_request' }}
+          build-args: |
+            VERSION=${{ github.sha }}
+            VCS_REF=${{ github.sha }}
+
+      # Vulnerability scan — fails on HIGH/CRITICAL (SOC2 CC7.1)
+      - name: Trivy scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.IMAGE }}:${{ env.TAG }}
+          format: sarif
+          output: trivy.sarif
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: true
+          scanners: vuln,secret,misconfig
+
+      - name: Upload Trivy SARIF
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with: { sarif_file: trivy.sarif }
+
+      # SBOM in SPDX-JSON format (SOC2 CC7.1 — supply chain traceability)
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          image: ${{ env.IMAGE }}:${{ env.TAG }}
+          format: spdx-json
+          output-file: sbom.spdx.json
+
+      - uses: actions/upload-artifact@v4
+        with: { name: sbom, path: sbom.spdx.json }
+
+      # Keyless signing via Sigstore/Cosign (SOC2 CC8.1 — change management)
+      - name: Install cosign
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: sigstore/cosign-installer@v3
+
+      - name: Sign + attest
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          COSIGN_EXPERIMENTAL: "1"
+        run: |
+          cosign sign --yes ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+          cosign attest --yes \
+            --predicate sbom.spdx.json \
+            --type spdxjson \
+            ${{ env.IMAGE }}@${{ steps.build.outputs.digest }}
+
+  # ── Terraform quality ─────────────────────────────────────
+  terraform-fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "1.9.0" }
+      - run: terraform -chdir=terraform fmt -check -recursive
+
+  # Validate each stack/env/example in parallel.
+  terraform-validate:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dir:
+          - terraform/stack
+          - terraform/environments/dev
+          - terraform/environments/staging
+          - terraform/environments/prod
+          - terraform/examples/minimal
+          - terraform/examples/complete
+    defaults: { run: { working-directory: ${{ matrix.dir }} } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "1.9.0" }
+      - run: terraform init -backend=false
+      - run: terraform validate
+
+  # Native terraform test (mock_provider) — runs against the stack/.
+  terraform-test:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: terraform/stack } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with: { terraform_version: "1.9.0" }
+      - run: terraform init -backend=false
+      - run: terraform test
+
+  # Terraform lint + security + cost policy
+  terraform-security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: terraform-linters/setup-tflint@v4
+      - run: tflint --init && tflint --recursive --chdir=terraform
+      - name: tfsec
+        uses: aquasecurity/tfsec-action@v1.0.3
+        with:
+          working_directory: terraform
+          soft_fail: false
+      - name: Checkov (SOC2 + CIS AWS Benchmark)
+        uses: bridgecrewio/checkov-action@v12
+        with:
+          directory: terraform
+          framework: terraform
+          soft_fail: false
+
+  # ── Quality gate aggregator ──────────────────────────────
+  all-green:
+    needs:
+      - lint
+      - lockfile-up-to-date
+      - gitleaks
+      - test-migrations
+      - checksum-drift-check
+      - helm-lint
+      - k8s-policy
+      - docker
+      - terraform-fmt
+      - terraform-validate
+      - terraform-test
+      - terraform-security
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Fail if any upstream job failed
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1
+      - run: echo "✔ all checks green"

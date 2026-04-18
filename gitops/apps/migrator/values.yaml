@@ -1,0 +1,33 @@
+image:
+  repository: ghcr.io/jmunozti/supgraph
+  tag: "0.1.0"
+
+neo4j:
+  uri: "bolt://neo4j.neo4j.svc.cluster.local:7687"
+  database: "neo4j"
+  existingSecret: "neo4j-auth"
+  userKey: "NEO4J_USERNAME"
+  passwordKey: "NEO4J_PASSWORD"
+
+# Supply migrations inline for GitOps. In real repos you'd use --set-file
+# or build this file via a helm-values generator in CI.
+migrations:
+  configMap:
+    create: true
+    files:
+      "V0001__init_constraints.cypher": |
+        CREATE CONSTRAINT movie_title_unique IF NOT EXISTS
+        FOR (m:Movie) REQUIRE m.title IS UNIQUE;
+
+        CREATE CONSTRAINT person_name_unique IF NOT EXISTS
+        FOR (p:Person) REQUIRE p.name IS UNIQUE;
+
+metrics:
+  enabled: true
+  port: 9090
+
+serviceAccount:
+  create: true
+  # Set via Terraform output
+  # annotations:
+  #   eks.amazonaws.com/role-arn: arn:aws:iam::000000000000:role/supgraph-irsa

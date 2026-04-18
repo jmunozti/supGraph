@@ -1,0 +1,112 @@
+%%{init: {"theme":"base","themeVariables":{"primaryColor":"#f0f9ff","primaryBorderColor":"#0ea5e9","lineColor":"#475569","fontSize":"13px"}}}%%
+flowchart TB
+    %% Actors
+    Dev[/"👤 Developer"/]
+    GH[("📦 GitHub<br/>supGraph repo")]
+
+    subgraph CI["🛡️ CI / Supply chain"]
+        direction LR
+        Lint["ruff + mypy"]
+        Tests["pytest + terraform test"]
+        Scan["Trivy + Checkov + tfsec"]
+        SBOM["Syft SBOM"]
+        Sign["Cosign keyless"]
+    end
+
+    Dev -->|git push| GH
+    GH --> CI
+    CI -->|"push signed image"| ECR
+
+    %% AWS Cloud
+    subgraph AWS["☁️ AWS Cloud"]
+
+        subgraph Encryption["🔐 Encryption"]
+            KMS["KMS CMK<br/>auto-rotation"]
+        end
+
+        ECR[("ECR<br/>scan-on-push<br/>immutable tags")]
+
+        subgraph VPC["🌐 VPC — Multi-AZ (3 AZs in prod)"]
+            subgraph Public["Public Subnets"]
+                NAT["NAT per AZ"]
+                ALB["ALB"]
+            end
+
+            subgraph Private["Private Subnets"]
+                subgraph EKS["⎈ EKS Cluster"]
+                    ArgoCD["🔄 ArgoCD"]
+                    ArgoR["🚦 Argo Rollouts<br/>blue/green"]
+                    Migrator["supGraph Job<br/>PreSync hook<br/>(distributed lock)"]
+                    Neo4j[("🗄️ Neo4j 5<br/>StatefulSet")]
+                    App["📘 Demo app<br/>active + preview RS"]
+                end
+            end
+        end
+
+        subgraph Config["🔑 Config"]
+            SM["Secrets Manager<br/>Neo4j creds"]
+            IRSA["IRSA trust<br/>sub + aud scoped"]
+        end
+
+        subgraph Obs["📊 Observability"]
+            CW["CloudWatch<br/>log groups + alarms"]
+            SNSc["SNS CRITICAL<br/>→ PagerDuty"]
+            SNSw["SNS WARNING<br/>→ Slack"]
+            Prom["Prometheus<br/>(in-cluster)"]
+        end
+
+        subgraph SOC2["📋 SOC2 Controls"]
+            CT["CloudTrail<br/>multi-region<br/>log-file validation"]
+            GD["GuardDuty<br/>EKS audit + malware"]
+            VFL["VPC Flow Logs"]
+        end
+
+        subgraph Backup["💾 Backup & Archive"]
+            AB["AWS Backup<br/>vault lock<br/>daily schedule"]
+            S3[("S3 + lifecycle<br/>CloudTrail 7y")]
+        end
+    end
+
+    %% Flows
+    GH -.->|Argo watches| ArgoCD
+    ArgoCD -->|"wave -1 · PreSync"| Migrator
+    ArgoCD -->|"wave 0"| Neo4j
+    ArgoCD -->|"wave 10"| App
+    ArgoR -->|"orchestrates"| App
+
+    Migrator -->|reads| SM
+    Migrator -->|applies Cypher| Neo4j
+    App -->|queries| Neo4j
+    App -->|metrics| Prom
+
+    IRSA -.->|"assume role"| Migrator
+    IRSA -.->|"assume role"| App
+
+    EKS -->|"logs + metrics"| CW
+    CW -->|"burn-rate<br/>composite alarms"| SNSc
+    CW --> SNSw
+    GD --> SNSc
+    VFL --> CW
+
+    CT --> S3
+    Neo4j -->|daily snapshot| AB
+    AB --> KMS
+    S3 --> KMS
+    SM --> KMS
+    CW --> KMS
+
+    ALB --> App
+    ECR -.->|pull| EKS
+    NAT -.-> EKS
+
+    %% Styling
+    classDef aws fill:#fef3c7,stroke:#f59e0b,color:#78350f
+    classDef k8s fill:#dbeafe,stroke:#2563eb,color:#1e3a8a
+    classDef sec fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
+    classDef compliance fill:#d1fae5,stroke:#059669,color:#064e3b
+    classDef data fill:#ede9fe,stroke:#7c3aed,color:#4c1d95
+
+    class ECR,NAT,ALB,SM,IRSA,CW,SNSc,SNSw,CT,GD,VFL,AB,S3,KMS aws
+    class EKS,ArgoCD,ArgoR,Migrator,App,Prom k8s
+    class CI,Lint,Tests,Scan,SBOM,Sign sec
+    class Neo4j data

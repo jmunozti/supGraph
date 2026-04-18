@@ -1,0 +1,89 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "supgraph.fullname" . }}-{{ now | date "20060102-150405" }}
+  labels:
+    {{- include "supgraph.labels" . | nindent 4 }}
+  annotations:
+    # ArgoCD: run BEFORE the app Deployment, wait for success.
+    argocd.argoproj.io/sync-wave: "{{ .Values.argoSyncWave }}"
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    # Plain Helm: pre-install/pre-upgrade hook.
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.backoffLimit }}
+  ttlSecondsAfterFinished: {{ .Values.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        {{- include "supgraph.labels" . | nindent 8 }}
+      annotations:
+        # Restrict what kubelet will admit (Pod Security Standards "restricted").
+        container.apparmor.security.beta.kubernetes.io/migrator: runtime/default
+    spec:
+      serviceAccountName: {{ include "supgraph.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: migrator
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}{{ if .Values.image.digest }}@{{ .Values.image.digest }}{{ end }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["up"]
+          env:
+            - name: NEO4J_URI
+              value: {{ .Values.neo4j.uri | quote }}
+            - name: NEO4J_DATABASE
+              value: {{ .Values.neo4j.database | quote }}
+            - name: NEO4J_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.neo4j.existingSecret }}
+                  key: {{ .Values.neo4j.userKey }}
+            - name: NEO4J_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.neo4j.existingSecret }}
+                  key: {{ .Values.neo4j.passwordKey }}
+            - name: NEO4J_MIGRATIONS_DIR
+              value: "/migrations"
+            - name: NEO4J_LOCK_TIMEOUT_S
+              value: "{{ .Values.migrations.lockTimeoutSeconds }}"
+            - name: LOG_FORMAT
+              value: {{ .Values.logging.format | quote }}
+            - name: KUBERNETES_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            {{- if .Values.metrics.enabled }}
+            - name: NEO4J_METRICS_PORT
+              value: "{{ .Values.metrics.port }}"
+            {{- end }}
+          volumeMounts:
+            - name: migrations
+              mountPath: /migrations
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp   # writable scratch for read-only rootfs
+          securityContext:
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          {{- if .Values.metrics.enabled }}
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+          {{- end }}
+      volumes:
+        - name: migrations
+          configMap:
+            name: {{ include "supgraph.configMapName" . }}
+            defaultMode: 0444
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 16Mi

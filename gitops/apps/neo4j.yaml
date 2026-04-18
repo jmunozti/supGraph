@@ -1,0 +1,27 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: neo4j
+  namespace: argocd
+spec:
+  project: default
+  sources:
+    - repoURL: https://helm.neo4j.com/neo4j
+      chart: neo4j
+      targetRevision: 5.22.0
+      helm:
+        valueFiles:
+          - $values/gitops/apps/neo4j/values.yaml
+    - repoURL: https://github.com/jmunozti/supgraph
+      targetRevision: HEAD
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: neo4j
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+      - ServerSideApply=true

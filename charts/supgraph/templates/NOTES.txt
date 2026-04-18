@@ -1,0 +1,21 @@
+neo4j-migrator installed.
+
+The migration Job runs on install/upgrade and as an ArgoCD PreSync hook.
+
+Watch it:
+  kubectl -n {{ .Release.Namespace }} logs -l app.kubernetes.io/instance={{ .Release.Name }} -f
+
+Migrations ConfigMap:
+  kubectl -n {{ .Release.Namespace }} get cm {{ include "neo4j-migrator.configMapName" . }}
+
+Check status by running the CLI in a throwaway pod:
+  kubectl -n {{ .Release.Namespace }} run migrator-shell --rm -it --restart=Never \
+    --image={{ .Values.image.repository }}:{{ .Values.image.tag }} \
+    --env NEO4J_URI={{ .Values.neo4j.uri }} \
+    --env NEO4J_DATABASE={{ .Values.neo4j.database }} \
+    -- status
+
+{{- if .Values.metrics.enabled }}
+
+Prometheus metrics exposed on port {{ .Values.metrics.port }}.
+{{- end }}

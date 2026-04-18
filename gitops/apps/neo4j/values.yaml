@@ -1,0 +1,28 @@
+# Minimal single-instance Neo4j for the lab.
+# For production, swap to a Causal Cluster: 3 core + 0-N read replicas.
+neo4j:
+  name: neo4j
+  edition: community
+  acceptLicenseAgreement: "yes"
+
+  password: ""  # set out-of-band via secret; this is just for local lab
+  passwordFromSecret: "neo4j-auth"
+  passwordFromSecretLookup: true
+
+volumes:
+  data:
+    mode: defaultStorageClass
+    defaultStorageClass:
+      requests:
+        storage: 10Gi
+
+services:
+  neo4j:
+    enabled: true
+    spec:
+      type: ClusterIP
+
+config:
+  server.default_listen_address: "0.0.0.0"
+  server.bolt.enabled: "true"
+  dbms.security.procedures.unrestricted: "apoc.*"

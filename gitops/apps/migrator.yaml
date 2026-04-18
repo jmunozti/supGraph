@@ -1,0 +1,26 @@
+# Runs BEFORE the demo app via argocd.argoproj.io/sync-wave: "-1".
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: supgraph
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/jmunozti/supgraph
+    targetRevision: HEAD
+    path: charts/supgraph
+    helm:
+      valueFiles:
+        - ../../gitops/apps/migrator/values.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: neo4j
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: false      # never auto-rerun migrations
+    syncOptions:
+      - CreateNamespace=true
